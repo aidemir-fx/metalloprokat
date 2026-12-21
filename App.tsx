@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   Calculator, 
   Scale, 
@@ -160,7 +160,13 @@ export default function App() {
   const [estimateItems, setEstimateItems] = useState<EstimateItem[]>(() => {
     try {
       const saved = localStorage.getItem('metal_estimate_items');
-      return saved ? JSON.parse(saved) : [];
+      if (!saved) return [];
+      const parsed: EstimateItem[] = JSON.parse(saved);
+      return parsed.map(item =>
+        item.notes && item.notes.includes('Деталей в раскрое')
+          ? { ...item, notes: undefined }
+          : item
+      );
     } catch {
       return [];
     }
@@ -244,11 +250,19 @@ export default function App() {
   const [sheetPrice, setSheetPrice] = useState<string>('82000');
 
   // Cutting Planner states
+  const [cutCategory, setCutCategory] = useState<string>('rebar');
+  const [cutSizeIdx, setCutSizeIdx] = useState<number | null>(null);
+  const cutSizeSelectRef = useRef<HTMLSelectElement>(null);
   const [stockLengthM, setStockLengthM] = useState<string>('11.7'); // meters
+  const [cutPricePerMeter, setCutPricePerMeter] = useState<string>('');
   const [cutsList, setCutsList] = useState<{ length_m: string; count: string }[]>([
     { length_m: '', count: '' }
   ]);
   const [cuttingResult, setCuttingResult] = useState<CutCalculationResult | null>(null);
+
+  const currentCutCat = GOST_DATABASE[cutCategory];
+  const currentCutItem = cutSizeIdx !== null ? currentCutCat?.items[cutSizeIdx] : null;
+  const cutPriceVal = parseFloat(cutPricePerMeter) || 0;
 
   // GOST Directory states
   const [gostSearch, setGostSearch] = useState<string>('');
@@ -256,9 +270,13 @@ export default function App() {
   const [catSearch, setCatSearch] = useState<string>('');
 
   const handleApplyToCalc = (catKey: string, itemIdx: number, itemLabel: string) => {
+    const defLen = getDefaultBarLength(catKey);
     setMCategory(catKey);
     setMSizeIdx(itemIdx);
-    setMBarLength(getDefaultBarLength(catKey));
+    setMBarLength(defLen);
+    setCutCategory(catKey);
+    setCutSizeIdx(itemIdx);
+    setStockLengthM(defLen);
     setActiveTab('calc');
     setCalcSubMode('m_to_kg');
     showToast(`Выбран профиль: ${itemLabel} — открыт калькулятор`, 'success');
@@ -451,11 +469,16 @@ export default function App() {
     const wastePct = payableM > 0 ? (wasteM / payableM * 100) : 0;
     const usefulPct = 100 - wastePct;
 
+    const cutTotalCostCopy = cutPriceVal > 0 ? payableM * cutPriceVal : 0;
+
     const lines = [
       `Результат расчета раскроя:`,
+      ...(currentCutItem ? [`Материал: ${currentCutCat?.name || 'Металлопрокат'} ${currentCutItem.label} (${currentCutItem.weightPerMeter} кг/м)`] : []),
       `Длина исходного хлыста: ${stockM} м`,
       `Хлыстов к покупке: ${cuttingResult.bars_needed} шт`,
       `Покупаемый метраж: ${num(payableM, 2)} м`,
+      ...(currentCutItem ? [`Вес покупаемого металла: ${num((payableM * currentCutItem.weightPerMeter) / 1000, 3)} т (${num(payableM * currentCutItem.weightPerMeter, 1)} кг)`] : []),
+      ...(cutPriceVal > 0 ? [`Цена за метр: ${num(cutPriceVal, 2)} ₽/м`, `Стоимость партии: ${num(cutTotalCostCopy, 2)} ₽`] : []),
       `Полезный расход: ${num(requestedM, 2)} м (${num(usefulPct, 1)}%)`,
       `Общий остаток (обрезь): ${num(wasteM, 2)} м (${num(wastePct, 1)}%)`,
       ``,
@@ -575,26 +598,42 @@ export default function App() {
       return;
     }
 
-    const stockM = (parseFloat(stockLengthM) || 11.7);
-    const totalBarsM = cuttingResult.bars_needed * stockM;
+    if (!currentCutItem) {
+      showToast('Выберите размер профиля в раскрое для расчета веса', 'error');
+      cutSizeSelectRef.current?.focus();
+      cutSizeSelectRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
+
+    const stockM = cuttingResult.stock_length_mm / 1000;
+    const payableM = cuttingResult.payable_mm / 1000;
+    const wasteM = cuttingResult.waste_mm / 1000;
+    const wastePct = payableM > 0 ? (wasteM / payableM) * 100 : 0;
+    const cutWeightKg = payableM * currentCutItem.weightPerMeter;
+    const cutTotalCost = cutPriceVal > 0 ? payableM * cutPriceVal : 0;
+    const effectiveCutPriceTon = cutWeightKg > 0 && cutPriceVal > 0 ? cutTotalCost / (cutWeightKg / 1000) : 0;
 
     const newItem: EstimateItem = {
       id: `cut-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      title: `Хлысты под раскрой (${cuttingResult.bars_needed} шт по ${stockM} м)`,
-      standard: 'Расчет карты раскроя',
-      details: `Всего ${num(totalBarsM, 2)} м • Полезный расход: ${num(cuttingResult.requested_mm / 1000, 2)} м • Обрезь: ${num(cuttingResult.waste_total_mm / 1000, 2)} м (${num(cuttingResult.waste_percentage, 1)}%)`,
+      title: `${currentCutCat?.name || 'Металлопрокат'} ${currentCutItem.label}`,
+      standard: currentCutCat?.gost || '',
+      details: `${cuttingResult.bars_needed} шт × ${stockM} м (${num(payableM, 2)} м) • ${currentCutItem.weightPerMeter} кг/м • Обрезь: ${num(wasteM, 2)} м (${num(wastePct, 1)}%)`,
       quantity: cuttingResult.bars_needed,
       unit: 'шт',
-      weightKg: 0,
-      priceInput: 0,
-      priceType: 'piece',
-      totalCost: 0,
-      notes: `Деталей в раскрое: ${cuttingResult.total_parts_cut} шт`,
+      weightKg: cutWeightKg,
+      priceInput: cutPriceVal,
+      priceType: 'meter',
+      effectivePricePerMeter: cutPriceVal,
+      effectivePricePerTon: effectiveCutPriceTon,
+      totalCost: cutTotalCost,
       createdAt: Date.now()
     };
 
     setEstimateItems(prev => [newItem, ...prev]);
-    showToast(`Хлысты для раскроя (${cuttingResult.bars_needed} шт) добавлены в смету!`, 'success');
+    showToast(
+      `${currentCutItem.label} (${cuttingResult.bars_needed} шт, ${num(cutWeightKg, 1)} кг${cutTotalCost > 0 ? `, ${num(cutTotalCost, 2)} ₽` : ''}) добавлено в смету!`,
+      'success'
+    );
   };
 
   const handleUpdateEstimateItem = (id: string, updated: Partial<EstimateItem>) => {
@@ -794,7 +833,7 @@ export default function App() {
       </div>
 
       {/* Main Content Container */}
-      <main className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 pt-3 sm:pt-4 pb-16 flex-1 w-full">
+      <main className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 pt-3 sm:pt-4 pb-24 sm:pb-12 flex-1 w-full">
         
         {/* TAB 1: METERS <-> WEIGHT */}
         {activeTab === 'calc' && (
@@ -852,7 +891,15 @@ export default function App() {
                     <select
                       value={mSizeIdx !== null ? mSizeIdx : ''}
                       aria-label="Размер по стандарту"
-                      onChange={(e) => setMSizeIdx(e.target.value === '' ? null : Number(e.target.value))}
+                      onChange={(e) => {
+                        const val = e.target.value === '' ? null : Number(e.target.value);
+                        setMSizeIdx(val);
+                        if (val !== null && cutSizeIdx === null) {
+                          setCutCategory(mCategory);
+                          setCutSizeIdx(val);
+                          setStockLengthM(getDefaultBarLength(mCategory));
+                        }
+                      }}
                       className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xs px-2.5 py-1.5 text-xs font-mono font-bold text-slate-900 dark:text-slate-100 cursor-pointer focus:outline-hidden focus:border-amber-500 focus:ring-1 focus:ring-amber-500"
                     >
                       <option value="">-- Выберите размер --</option>
@@ -909,9 +956,9 @@ export default function App() {
                           />
                           <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] font-mono font-bold text-slate-400 pointer-events-none">м</span>
                         </div>
-                        <div className="flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400 px-0.5">
-                          <span>Стандарт хлыста (для шт):</span>
+                        <div className="flex items-center justify-start text-[10px] text-slate-500 dark:text-slate-400 px-0.5">
                           <select
+                            aria-label="Длина стандартного хлыста"
                             value={mBarLength}
                             onChange={(e) => setMBarLength(e.target.value)}
                             className="bg-transparent font-bold text-slate-700 dark:text-slate-300 border-b border-slate-400 dark:border-slate-600 pb-0.5 cursor-pointer focus:outline-hidden font-mono text-[11px]"
@@ -969,7 +1016,9 @@ export default function App() {
                         </option>
                       ))}
                     </select>
-                    <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">{getMfg(mManufacturer).desc}</p>
+                    {getMfg(mManufacturer).desc && (
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">{getMfg(mManufacturer).desc}</p>
+                    )}
                   </div>
 
                   <div>
@@ -1021,9 +1070,11 @@ export default function App() {
                         <strong className="text-xl sm:text-2xl font-mono tracking-tight text-white block">
                           {mSizeIdx !== null && lenVal > 0 ? `${num(theoMPerM * lenVal / 1000, 3)} ` : '— '}<span className="text-xs font-normal text-slate-400">т</span>
                         </strong>
-                        <p className="text-[11px] font-mono text-slate-400 mt-0.5">
-                          ГОСТ: {mSizeIdx !== null && lenVal > 0 ? `${num(theoMPerM * lenVal, 1)} кг` : (mSizeIdx === null ? 'выберите размер' : 'укажите длину')}
-                        </p>
+                        {mSizeIdx !== null && lenVal > 0 && (
+                          <p className="text-[11px] font-mono text-slate-400 mt-0.5">
+                            ГОСТ: {num(theoMPerM * lenVal, 1)} кг
+                          </p>
+                        )}
                       </div>
                     </div>
 
@@ -1038,9 +1089,11 @@ export default function App() {
                         <strong className="text-xl sm:text-2xl font-mono tracking-tight text-emerald-300 block">
                           {mSizeIdx !== null && lenVal > 0 ? `${num(totalWeightTn, 3)} ` : '— '}<span className="text-xs font-normal text-emerald-400">т</span>
                         </strong>
-                        <p className="text-[11px] font-mono text-emerald-200 mt-0.5">
-                          Фактически: {mSizeIdx !== null && lenVal > 0 ? `${num(totalWeightKg, 1)} кг` : (mSizeIdx === null ? 'выберите размер' : 'укажите длину')}
-                        </p>
+                        {mSizeIdx !== null && lenVal > 0 && (
+                          <p className="text-[11px] font-mono text-emerald-200 mt-0.5">
+                            Фактически: {num(totalWeightKg, 1)} кг
+                          </p>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -1185,9 +1238,9 @@ export default function App() {
                         <option value="kg">Кг (кг)</option>
                       </select>
                     </div>
-                    <div className="flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400 px-0.5 mt-1.5">
-                      <span>Стандарт хлыста (для шт):</span>
+                    <div className="flex items-center justify-start text-[10px] text-slate-500 dark:text-slate-400 px-0.5 mt-1.5">
                       <select
+                        aria-label="Длина стандартного хлыста"
                         value={wBarLength}
                         onChange={(e) => setWBarLength(e.target.value)}
                         className="bg-transparent font-bold text-slate-700 dark:text-slate-300 border-b border-slate-400 dark:border-slate-600 pb-0.5 cursor-pointer focus:outline-hidden font-mono text-[11px]"
@@ -1455,84 +1508,143 @@ export default function App() {
 
         {/* TAB 3: CUTTING PLANNER */}
         {activeTab === 'cutting' && (
-          <div className="space-y-4 sm:space-y-5 animate-fade-in">
-            <div className="bg-white dark:bg-[#111722] p-4 sm:p-5 rounded-xs border border-slate-300 dark:border-slate-800 shadow-none space-y-3.5">
-              <div className="max-w-md">
-                <select
-                  value={stockLengthM}
-                  aria-label="Длина стандартного хлыста"
-                  onChange={(e) => setStockLengthM(e.target.value)}
-                  className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xs px-2.5 py-1.5 text-xs font-mono font-bold text-slate-900 dark:text-slate-100 cursor-pointer focus:outline-hidden focus:border-amber-500 focus:ring-1 focus:ring-amber-500"
-                >
-                  <option value="11.7" className="dark:bg-slate-800">11.7 м (Стандарт арматуры РФ)</option>
-                  <option value="12.0" className="dark:bg-slate-800">12.0 м (ГОСТ прокат длинный)</option>
-                  <option value="6.0" className="dark:bg-slate-800">6.0 м (Стандарт трубы / профиля)</option>
-                  <option value="9.0" className="dark:bg-slate-800">9.0 м (Спецпрокат)</option>
-                </select>
-              </div>
-
-              {/* Cuts input table */}
-              <div className="space-y-3 pt-1">
-                <div className="flex justify-between items-center">
-                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 font-mono">Требуемые отрезки:</label>
-                  <button
-                    type="button"
-                    onClick={() => setCutsList([...cutsList, { length_m: '', count: '' }])}
-                    className="px-3 py-1 bg-slate-900 hover:bg-slate-800 dark:bg-amber-500 dark:hover:bg-amber-400 dark:text-slate-950 text-white rounded-xs text-[11px] font-bold uppercase tracking-wider flex items-center gap-1.5 cursor-pointer transition-colors active:translate-y-px"
+          <div className="space-y-3 animate-fade-in">
+            {/* Compact Input Card */}
+            <div className="bg-white dark:bg-[#111722] p-3.5 sm:p-4 rounded-xs border border-slate-300 dark:border-slate-800 space-y-3">
+              {/* Parameters: 3 compact rows on mobile, 1 row on desktop */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+                <div className="col-span-2 lg:col-span-1">
+                  <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1">
+                    Тип проката
+                  </label>
+                  <select
+                    value={cutCategory}
+                    onChange={(e) => {
+                      const newCat = e.target.value;
+                      setCutCategory(newCat);
+                      setCutSizeIdx(null);
+                      setStockLengthM(getDefaultBarLength(newCat));
+                    }}
+                    className="w-full h-8 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xs px-2 text-xs font-bold text-slate-900 dark:text-slate-100 cursor-pointer focus:outline-hidden focus:border-amber-500 focus:ring-1 focus:ring-amber-500"
                   >
-                    <Plus className="h-3.5 w-3.5" />
-                    <span>Добавить позицию</span>
-                  </button>
+                    {Object.entries(GOST_DATABASE).map(([key, value]) => (
+                      <option key={key} value={key}>{value.name}</option>
+                    ))}
+                  </select>
                 </div>
 
-                <div className="space-y-2">
+                <div className="col-span-2 sm:col-span-1">
+                  <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1">
+                    Размер
+                  </label>
+                  <select
+                    ref={cutSizeSelectRef}
+                    value={cutSizeIdx !== null ? cutSizeIdx : ''}
+                    onChange={(e) => setCutSizeIdx(e.target.value === '' ? null : Number(e.target.value))}
+                    className={`w-full h-8 bg-white dark:bg-slate-900 border rounded-xs px-2 text-xs font-mono font-bold text-slate-900 dark:text-slate-100 cursor-pointer focus:outline-hidden focus:border-amber-500 focus:ring-1 focus:ring-amber-500 ${
+                      cuttingResult && cutSizeIdx === null
+                        ? 'border-amber-500 ring-1 ring-amber-500/40'
+                        : 'border-slate-300 dark:border-slate-700'
+                    }`}
+                  >
+                    <option value="">Выберите размер</option>
+                    {currentCutCat?.items.map((item, idx) => (
+                      <option key={idx} value={idx}>
+                        {item.label} ({item.weightPerMeter} кг/м)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1">
+                    Хлыст
+                  </label>
+                  <select
+                    value={stockLengthM}
+                    aria-label="Длина стандартного хлыста"
+                    onChange={(e) => setStockLengthM(e.target.value)}
+                    className="w-full h-8 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xs px-2 text-xs font-mono font-bold text-slate-900 dark:text-slate-100 cursor-pointer focus:outline-hidden focus:border-amber-500 focus:ring-1 focus:ring-amber-500"
+                  >
+                    <option value="11.7" className="dark:bg-slate-800">11.7 м (арматура)</option>
+                    <option value="12.0" className="dark:bg-slate-800">12.0 м (ГОСТ)</option>
+                    <option value="6.0" className="dark:bg-slate-800">6.0 м (труба / профиль)</option>
+                    <option value="9.0" className="dark:bg-slate-800">9.0 м</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1">
+                    Цена
+                  </label>
+                  <div className="relative">
+                    <input
+                      type="number"
+                      step="any"
+                      min="0"
+                      placeholder="0"
+                      value={cutPricePerMeter}
+                      onChange={(e) => setCutPricePerMeter(e.target.value)}
+                      className="w-full h-8 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xs pl-2 pr-9 text-xs font-mono font-bold text-slate-900 dark:text-slate-100 tabular-nums focus:outline-hidden focus:border-amber-500 focus:ring-1 focus:ring-amber-500"
+                    />
+                    <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] font-mono font-bold text-slate-400 pointer-events-none">
+                      ₽/м
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Compact Cuts List with Single Header Row */}
+              <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800 space-y-1.5">
+                <div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  <span className="w-5 text-center shrink-0">№</span>
+                  <span className="flex-1 min-w-0">Длина отрезка</span>
+                  <span className="w-24 sm:w-32 shrink-0">Кол-во</span>
+                  <span className="w-8 shrink-0" aria-hidden="true" />
+                </div>
+
+                <div className="space-y-1.5">
                   {cutsList.map((c, index) => (
-                    <div key={index} className="flex items-end gap-2 sm:gap-3 bg-slate-50 dark:bg-[#161F2E] p-2 sm:p-2.5 rounded-xs border border-slate-200 dark:border-slate-800">
-                      <div className="flex-1 min-w-0">
-                        <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1 h-4 leading-4 truncate">
-                          Длина
-                        </label>
-                        <div className="relative">
-                          <input
-                            type="number"
-                            step="any"
-                            min="0"
-                            value={c.length_m}
-                            placeholder="Например: 2.45"
-                            onChange={(e) => {
-                              const updated = [...cutsList];
-                              updated[index].length_m = e.target.value;
-                              setCutsList(updated);
-                            }}
-                            className="w-full h-8 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xs pl-2.5 pr-6 py-1 text-xs font-mono font-bold text-slate-900 dark:text-slate-100 focus:outline-hidden focus:border-amber-500 focus:ring-1 focus:ring-amber-500"
-                          />
-                          <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] font-mono font-bold text-slate-400 pointer-events-none">
-                            м
-                          </span>
-                        </div>
+                    <div key={index} className="flex items-center gap-2">
+                      <span className="w-5 text-[11px] font-mono font-bold text-slate-400 text-center tabular-nums shrink-0">
+                        {index + 1}
+                      </span>
+
+                      <div className="flex-1 min-w-0 relative">
+                        <input
+                          type="number"
+                          step="any"
+                          min="0"
+                          value={c.length_m}
+                          placeholder="2.45"
+                          onChange={(e) => {
+                            const updated = [...cutsList];
+                            updated[index].length_m = e.target.value;
+                            setCutsList(updated);
+                          }}
+                          className="w-full h-8 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xs pl-2.5 pr-6 text-xs font-mono font-bold text-slate-900 dark:text-slate-100 tabular-nums focus:outline-hidden focus:bg-white dark:focus:bg-slate-900 focus:border-amber-500 focus:ring-1 focus:ring-amber-500"
+                        />
+                        <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] font-mono font-bold text-slate-400 pointer-events-none">
+                          м
+                        </span>
                       </div>
 
-                      <div className="w-28 sm:w-36 shrink-0">
-                        <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1 h-4 leading-4 truncate">
-                          Количество
-                        </label>
-                        <div className="relative">
-                          <input
-                            type="number"
-                            min="1"
-                            value={c.count}
-                            placeholder="1"
-                            onChange={(e) => {
-                              const updated = [...cutsList];
-                              updated[index].count = e.target.value;
-                              setCutsList(updated);
-                            }}
-                            className="w-full h-8 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xs pl-2.5 pr-6 py-1 text-xs font-mono font-bold text-slate-900 dark:text-slate-100 focus:outline-hidden focus:border-amber-500 focus:ring-1 focus:ring-amber-500"
-                          />
-                          <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] font-mono font-bold text-slate-400 pointer-events-none">
-                            шт
-                          </span>
-                        </div>
+                      <div className="w-24 sm:w-32 shrink-0 relative">
+                        <input
+                          type="number"
+                          min="1"
+                          value={c.count}
+                          placeholder="1"
+                          onChange={(e) => {
+                            const updated = [...cutsList];
+                            updated[index].count = e.target.value;
+                            setCutsList(updated);
+                          }}
+                          className="w-full h-8 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xs pl-2.5 pr-6 text-xs font-mono font-bold text-slate-900 dark:text-slate-100 tabular-nums focus:outline-hidden focus:bg-white dark:focus:bg-slate-900 focus:border-amber-500 focus:ring-1 focus:ring-amber-500"
+                        />
+                        <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] font-mono font-bold text-slate-400 pointer-events-none">
+                          шт
+                        </span>
                       </div>
 
                       <button
@@ -1544,7 +1656,7 @@ export default function App() {
                             setCutsList(cutsList.filter((_, i) => i !== index));
                           }
                         }}
-                        className="h-8 w-8 shrink-0 flex items-center justify-center text-slate-400 hover:text-rose-600 bg-white dark:bg-slate-900 rounded-xs transition-colors cursor-pointer border border-slate-300 dark:border-slate-700 hover:border-rose-400 dark:hover:border-rose-700"
+                        className="h-8 w-8 shrink-0 flex items-center justify-center text-red-500 dark:text-red-400 hover:text-red-600 dark:hover:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-xs transition-colors cursor-pointer"
                         title="Очистить или удалить строку"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
@@ -1553,155 +1665,226 @@ export default function App() {
                   ))}
                 </div>
 
-                <button
-                  onClick={handleRunCutting}
-                  className="mt-2.5 py-2 px-4 sm:px-5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black uppercase tracking-wider rounded-xs shadow-none text-xs cursor-pointer transition-colors flex items-center justify-center gap-1.5 w-full sm:w-auto active:translate-y-px"
-                >
-                  <Scissors className="h-3.5 w-3.5" />
-                  <span>Рассчитать раскрой</span>
-                </button>
+                {/* Action Row directly below inputs */}
+                <div className="flex items-center gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setCutsList([...cutsList, { length_m: '', count: '' }])}
+                    className="h-9 px-3 bg-white dark:bg-[#111722] hover:bg-slate-50 dark:hover:bg-slate-900 text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white border border-dashed border-slate-300 dark:border-slate-700 hover:border-amber-500 dark:hover:border-amber-500 rounded-xs text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <Plus className="h-3.5 w-3.5 text-amber-500 shrink-0" />
+                    <span>Отрезок</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleRunCutting}
+                    className="flex-1 sm:flex-none h-9 px-4 sm:px-5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black uppercase tracking-wider rounded-xs text-xs cursor-pointer transition-colors flex items-center justify-center gap-1.5 active:translate-y-px whitespace-nowrap"
+                  >
+                    <Scissors className="h-3.5 w-3.5 shrink-0" />
+                    <span>Рассчитать раскрой</span>
+                  </button>
+                </div>
               </div>
             </div>
 
-            {/* Cutting Results Display - Unified Compact Window */}
-            {cuttingResult && (
-              <div className="space-y-3.5">
-                {/* Single Unified Summary Window */}
-                <div className="bg-white dark:bg-[#111722] p-3.5 sm:p-4 rounded-xs border border-slate-300 dark:border-slate-800 shadow-none space-y-3">
-                  {/* Header with Title, Efficiency Badge, and Copy Button */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-200 dark:border-slate-800">
-                    <div className="flex items-center gap-2">
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-slate-900 dark:text-white font-mono">
-                        Итоги раскроя
-                      </span>
-                      <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-none bg-emerald-100 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800/80 uppercase tracking-wider">
-                        КПД: {num(100 - (cuttingResult.payable_mm > 0 ? (cuttingResult.waste_mm / cuttingResult.payable_mm) * 100 : 0), 1)}%
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={handleAddToEstimateFromCutting}
-                        className="text-[11px] font-bold uppercase tracking-wider text-slate-950 bg-amber-500 hover:bg-amber-400 flex items-center gap-1.5 px-2.5 py-1 rounded-xs border border-amber-600 cursor-pointer transition-colors active:translate-y-px"
-                        title="Добавить необходимое число хлыстов в смету заказа"
-                      >
-                        <PlusCircle className="h-3 w-3" />
-                        <span>+ В смету</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleCopyCutting}
-                        className="text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white flex items-center gap-1.5 px-2.5 py-1 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 rounded-xs border border-slate-300 dark:border-slate-700 cursor-pointer transition-colors active:translate-y-px"
-                        title="Скопировать весь раскрой"
-                      >
-                        <Copy className="h-3 w-3 text-amber-600 dark:text-amber-400" />
-                        <span>Копировать</span>
-                      </button>
-                    </div>
-                  </div>
+            {/* Cutting Results Display */}
+            {cuttingResult && (() => {
+              const payableM = cuttingResult.payable_mm / 1000;
+              const requestedM = cuttingResult.requested_mm / 1000;
+              const wasteM = cuttingResult.waste_mm / 1000;
+              const stockM = cuttingResult.stock_length_mm / 1000;
+              const wastePct = payableM > 0 ? (wasteM / payableM) * 100 : 0;
+              const efficiencyPct = 100 - wastePct;
+              const totalWeightKgCut = currentCutItem ? payableM * currentCutItem.weightPerMeter : 0;
 
-                  {/* Compact 4-metrics Grid in a single block */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-2.5">
-                    {/* Metric 1: Bars Needed */}
-                    <div className="bg-slate-950 dark:bg-[#151D2A] border border-slate-800 text-white p-2.5 sm:p-3 rounded-xs flex flex-col justify-between shadow-none">
-                      <span className="text-[9px] sm:text-[10px] font-mono font-bold uppercase tracking-wider text-amber-400">
-                        Хлыстов к покупке
-                      </span>
-                      <div className="mt-1 flex items-baseline gap-1">
-                        <strong className="text-xl sm:text-2xl font-mono font-black text-white leading-none">
-                          {cuttingResult.bars_needed}
-                        </strong>
-                        <span className="text-xs font-mono font-bold text-slate-400">шт</span>
+              return (
+                <div className="space-y-3">
+                  {/* Unified Summary Panel */}
+                  <div className="bg-white dark:bg-[#111722] rounded-xs border border-slate-300 dark:border-slate-800 overflow-hidden">
+                    {/* Header */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 sm:px-4 py-2.5 border-b border-slate-200 dark:border-slate-800">
+                      <div className="flex items-baseline gap-2 min-w-0">
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-slate-900 dark:text-white font-mono whitespace-nowrap">
+                          Итоги
+                        </span>
+                        <span className="text-[11px] font-mono text-emerald-700 dark:text-emerald-400 font-bold tabular-nums whitespace-nowrap">
+                          · КПД {num(efficiencyPct, 1)}%
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={handleAddToEstimateFromCutting}
+                          className="h-7 text-[11px] font-bold uppercase tracking-wider text-slate-950 bg-amber-500 hover:bg-amber-400 flex items-center gap-1 px-2.5 rounded-xs cursor-pointer transition-colors active:translate-y-px whitespace-nowrap shrink-0"
+                          title="Добавить необходимое число хлыстов в смету заказа"
+                        >
+                          <PlusCircle className="h-3.5 w-3.5 shrink-0" />
+                          <span>В смету</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleCopyCutting}
+                          className="h-7 text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white flex items-center gap-1 px-2.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 rounded-xs border border-slate-300 dark:border-slate-700 cursor-pointer transition-colors active:translate-y-px whitespace-nowrap shrink-0"
+                          title="Скопировать весь раскрой"
+                        >
+                          <Copy className="h-3 w-3 text-slate-500 dark:text-slate-400 shrink-0" />
+                          <span>Копировать</span>
+                        </button>
                       </div>
                     </div>
 
-                    {/* Metric 2: Payable Meters */}
-                    <div className="bg-slate-50 dark:bg-[#161F2E] border border-slate-300 dark:border-slate-800 p-2.5 sm:p-3 rounded-xs flex flex-col justify-between">
-                      <span className="text-[9px] sm:text-[10px] font-mono font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                        Покупаемый метраж
-                      </span>
-                      <div className="mt-1 flex items-baseline gap-1">
-                        <strong className="text-lg sm:text-xl font-mono font-black text-slate-900 dark:text-white leading-none">
-                          {num(cuttingResult.payable_mm / 1000, 2)}
-                        </strong>
-                        <span className="text-xs font-mono font-bold text-slate-500 dark:text-slate-400">м</span>
+                    {/* Hairline-divided 4-metric KPI strip */}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 divide-x divide-y sm:divide-y-0 divide-slate-200 dark:divide-slate-800 tabular-nums">
+                      <div className="px-3.5 py-2.5 bg-slate-950 dark:bg-[#151D2A] text-white">
+                        <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-amber-400 block">
+                          Хлыстов
+                        </span>
+                        <div className="mt-0.5 flex items-baseline gap-1">
+                          <strong className="text-xl font-mono font-black leading-none">
+                            {cuttingResult.bars_needed}
+                          </strong>
+                          <span className="text-xs font-mono font-bold text-slate-400">шт</span>
+                          <span className="text-[10px] font-mono text-slate-400 ml-0.5">
+                            × {stockM} м
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="px-3.5 py-2.5">
+                        <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
+                          Покупка
+                        </span>
+                        <div className="mt-0.5 flex items-baseline gap-1">
+                          <strong className="text-lg font-mono font-black text-slate-900 dark:text-white leading-none">
+                            {num(payableM, 2)}
+                          </strong>
+                          <span className="text-xs font-mono font-bold text-slate-500 dark:text-slate-400">м</span>
+                        </div>
+                        <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400 block mt-0.5 truncate">
+                          {currentCutItem
+                            ? `${num(totalWeightKgCut / 1000, 3)} т · ${num(totalWeightKgCut, 1)} кг`
+                            : 'Укажите размер для веса'}
+                        </span>
+                      </div>
+
+                      <div className="px-3.5 py-2.5">
+                        <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400 block">
+                          В дело
+                        </span>
+                        <div className="mt-0.5 flex items-baseline gap-1">
+                          <strong className="text-lg font-mono font-black text-emerald-700 dark:text-emerald-400 leading-none">
+                            {num(requestedM, 2)}
+                          </strong>
+                          <span className="text-xs font-mono font-bold text-emerald-700/80 dark:text-emerald-400/80">м</span>
+                        </div>
+                        <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400 block mt-0.5">
+                          {num(efficiencyPct, 1)}% полезно
+                        </span>
+                      </div>
+
+                      <div className="px-3.5 py-2.5">
+                        <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-rose-700 dark:text-rose-400 block">
+                          Остаток
+                        </span>
+                        <div className="mt-0.5 flex items-baseline gap-1">
+                          <strong className="text-lg font-mono font-black text-rose-700 dark:text-rose-400 leading-none">
+                            {num(wasteM, 2)}
+                          </strong>
+                          <span className="text-xs font-mono font-bold text-rose-700/80 dark:text-rose-400/80">м</span>
+                        </div>
+                        <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400 block mt-0.5">
+                          {num(wastePct, 1)}% обрезь
+                        </span>
                       </div>
                     </div>
 
-                    {/* Metric 3: Useful consumption */}
-                    <div className="bg-emerald-50 dark:bg-[#07241A] border border-emerald-300 dark:border-emerald-800/80 p-2.5 sm:p-3 rounded-xs flex flex-col justify-between">
-                      <span className="text-[9px] sm:text-[10px] font-mono font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-300">
-                        Полезный расход
-                      </span>
-                      <div className="mt-1 flex items-baseline gap-1">
-                        <strong className="text-lg sm:text-xl font-mono font-black text-emerald-700 dark:text-emerald-400 leading-none">
-                          {num(cuttingResult.requested_mm / 1000, 2)}
-                        </strong>
-                        <span className="text-xs font-mono font-bold text-emerald-800 dark:text-emerald-300">м</span>
-                      </div>
-                    </div>
-
-                    {/* Metric 4: Waste */}
-                    <div className="bg-rose-50 dark:bg-[#280B11] border border-rose-300 dark:border-rose-800/80 p-2.5 sm:p-3 rounded-xs flex flex-col justify-between">
-                      <span className="text-[9px] sm:text-[10px] font-mono font-bold uppercase tracking-wider text-rose-800 dark:text-rose-300 truncate">
-                        Остаток (обрезь)
-                      </span>
-                      <div className="mt-1 flex items-baseline gap-1">
-                        <strong className="text-lg sm:text-xl font-mono font-black text-rose-700 dark:text-rose-400 leading-none">
-                          {num(cuttingResult.waste_mm / 1000, 2)}
-                        </strong>
-                        <span className="text-xs font-mono font-bold text-rose-800 dark:text-rose-300">м</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Visual Usage Bar - Precision Rectangular Gauge */}
-                  <div className="pt-0.5">
-                    <div className="w-full bg-slate-200 dark:bg-slate-800 rounded-none h-2 border border-slate-300 dark:border-slate-700 overflow-hidden flex">
+                    {/* Flush Proportional Usage Gauge */}
+                    <div className="w-full bg-slate-200 dark:bg-slate-800 h-1.5 flex overflow-hidden">
                       <div
                         className="bg-emerald-500 h-full"
-                        style={{
-                          width: `${Math.min(100, Math.max(0, cuttingResult.payable_mm > 0 ? (cuttingResult.requested_mm / cuttingResult.payable_mm) * 100 : 0))}%`
-                        }}
+                        style={{ width: `${Math.min(100, Math.max(0, efficiencyPct))}%` }}
                         title="Полезная часть"
                       />
                       <div
                         className="bg-rose-500 h-full"
-                        style={{
-                          width: `${Math.min(100, Math.max(0, cuttingResult.payable_mm > 0 ? (cuttingResult.waste_mm / cuttingResult.payable_mm) * 100 : 0))}%`
-                        }}
+                        style={{ width: `${Math.min(100, Math.max(0, wastePct))}%` }}
                         title="Обрезь"
                       />
                     </div>
-                  </div>
-                </div>
 
-                {/* Scheme */}
-                <div className="bg-white dark:bg-[#111722] p-4 sm:p-5 rounded-xs border border-slate-300 dark:border-slate-800 shadow-none space-y-3">
-                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-white pb-2 border-b border-slate-200 dark:border-slate-800 font-mono">
-                    Схема раскроя по каждому хлысту
-                  </h4>
-
-                  <div className="space-y-2">
-                    {cuttingResult.bars.map((bar) => (
-                      <div key={bar.bar_index} className="bg-slate-50 dark:bg-[#161F2E] p-2.5 sm:p-3 rounded-xs border border-slate-200 dark:border-slate-800 space-y-1.5">
-                        <div className="flex justify-between items-center text-xs">
-                          <strong className="text-slate-900 dark:text-slate-100 font-mono font-bold">Хлыст №{bar.bar_index} ({cuttingResult.stock_length_mm / 1000} м)</strong>
-                          <span className="text-rose-600 dark:text-rose-400 font-mono text-[11px] font-bold">Остаток: {formatCm(bar.waste_mm)} см ({num(bar.waste_mm / 1000, 2)} м)</span>
-                        </div>
-                        <div className="flex flex-wrap gap-1.5 pt-0.5">
-                          {bar.groups.map((g, gIdx) => (
-                            <span key={gIdx} className="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 px-2 py-0.5 rounded-none text-xs font-mono font-bold">
-                              {formatCm(g.length_mm)} см × {g.count} шт
+                    {/* Compact Cost Footer Line */}
+                    {cutPriceVal > 0 && (
+                      <div className="px-3.5 sm:px-4 py-2 bg-slate-50 dark:bg-[#151D2A] border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-baseline justify-between gap-2 tabular-nums">
+                        <span className="text-[11px] font-mono text-slate-600 dark:text-slate-300">
+                          Стоимость · {num(payableM, 2)} м × {num(cutPriceVal, 2)} ₽/м
+                          {currentCutItem && payableM > 0 && (
+                            <span className="text-slate-400 dark:text-slate-400">
+                              {' '}· ≈ {num((cutPriceVal / currentCutItem.weightPerMeter) * 1000, 0)} ₽/т
                             </span>
-                          ))}
-                        </div>
+                          )}
+                        </span>
+                        <strong className="text-base sm:text-lg font-mono font-black text-slate-900 dark:text-amber-400 leading-none whitespace-nowrap">
+                          {num(payableM * cutPriceVal, 2)} ₽
+                        </strong>
                       </div>
-                    ))}
+                    )}
+                  </div>
+
+                  {/* Compact Cutting Scheme List */}
+                  <div className="bg-white dark:bg-[#111722] rounded-xs border border-slate-300 dark:border-slate-800 overflow-hidden">
+                    <div className="px-3.5 sm:px-4 py-2 border-b border-slate-200 dark:border-slate-800 flex items-baseline justify-between gap-2">
+                      <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-900 dark:text-white font-mono">
+                        Схема раскроя
+                      </h4>
+                      <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+                        {cuttingResult.bars_needed} шт × {stockM} м
+                      </span>
+                    </div>
+
+                    <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                      {cuttingResult.bars.map((bar) => {
+                        const barWastePct = cuttingResult.stock_length_mm > 0
+                          ? (bar.waste_mm / cuttingResult.stock_length_mm) * 100
+                          : 0;
+                        const barUsePct = Math.max(0, 100 - barWastePct);
+
+                        return (
+                          <div key={bar.bar_index} className="px-3.5 sm:px-4 py-2 hover:bg-slate-50/70 dark:hover:bg-slate-900/40 transition-colors">
+                            <div className="flex items-start sm:items-center justify-between gap-2">
+                              <div className="flex items-baseline gap-2 min-w-0 flex-1">
+                                <span className="text-[11px] font-mono font-bold text-slate-400 w-6 shrink-0 tabular-nums">
+                                  №{bar.bar_index}
+                                </span>
+                                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-mono font-bold text-slate-900 dark:text-slate-100 tabular-nums">
+                                  {bar.groups.map((g, gIdx) => (
+                                    <span key={gIdx} className="inline-flex items-baseline whitespace-nowrap">
+                                      {gIdx > 0 && (
+                                        <span className="text-slate-300 dark:text-slate-600 mr-2 font-normal" aria-hidden="true">·</span>
+                                      )}
+                                      {formatCm(g.length_mm)} см
+                                      <span className="text-slate-500 dark:text-slate-400 font-normal ml-1">× {g.count}</span>
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+
+                              <span className="text-[11px] font-mono font-bold text-rose-600 dark:text-rose-400 tabular-nums whitespace-nowrap shrink-0">
+                                ост. {formatCm(bar.waste_mm)} см
+                              </span>
+                            </div>
+
+                            <div className="mt-1.5 ml-8 h-1 bg-slate-200 dark:bg-slate-800 flex overflow-hidden">
+                              <div className="bg-emerald-500/85 h-full" style={{ width: `${barUsePct}%` }} />
+                              <div className="bg-rose-500/85 h-full" style={{ width: `${barWastePct}%` }} />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
           </div>
         )}
 
@@ -1856,14 +2039,14 @@ export default function App() {
                                 setCatSearch('');
                               }
                             }}
-                            className="group bg-white dark:bg-[#161F2E] hover:border-amber-500 dark:hover:border-amber-500 border border-slate-300 dark:border-slate-800 rounded-xs p-2.5 sm:p-3 shadow-none transition-colors text-left flex flex-col justify-between cursor-pointer active:translate-y-px"
+                            className="group bg-white dark:bg-[#161F2E] hover:border-amber-500 dark:hover:border-amber-500 border border-slate-300 dark:border-slate-800 rounded-xs p-2.5 sm:p-3 shadow-none transition-colors text-left flex flex-col justify-between cursor-pointer active:translate-y-px min-w-0 overflow-hidden"
                           >
-                            <div>
-                              <div className="flex items-center justify-between gap-1 mb-1.5">
+                            <div className="min-w-0">
+                              <div className="flex items-start justify-between gap-1.5 mb-1.5 min-w-0">
                                 <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xs bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 flex items-center justify-center shrink-0">
                                   {renderProfileIcon(meta?.iconType || key, "w-4 h-4 text-amber-600 dark:text-amber-400")}
                                 </div>
-                                <span className="text-[9px] font-mono font-bold bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 px-1.5 py-0.5 rounded-none border border-slate-300 dark:border-slate-700 shrink-0 whitespace-nowrap uppercase">
+                                <span className="text-[9px] font-mono font-bold bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 px-1.5 py-0.5 rounded-none border border-slate-300 dark:border-slate-700 min-w-0 leading-tight text-right break-words uppercase">
                                   {meta?.badge || `${cat.items.length} поз.`}
                                 </span>
                               </div>
@@ -1872,7 +2055,7 @@ export default function App() {
                                 {meta?.shortTitle || cat.name}
                               </h4>
                               
-                              <span className="inline-block text-[9px] font-mono font-bold text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 px-1.5 py-0.5 rounded-none mt-1 uppercase">
+                              <span className="inline-block max-w-full text-[9px] font-mono font-bold text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 px-1.5 py-0.5 rounded-none mt-1 leading-tight break-words uppercase">
                                 {cat.gost.split('/')[0].trim()}
                               </span>
                             </div>
@@ -2009,13 +2192,6 @@ export default function App() {
         )}
 
       </main>
-
-      {/* Footer with clearance for fixed bottom navigation */}
-      <footer className="bg-slate-950 text-slate-500 py-3 pb-16 sm:pb-12 border-t border-slate-800 mt-auto text-center text-[11px] px-4 font-mono">
-        <p className="max-w-2xl mx-auto leading-tight">
-          © 2026 Калькулятор Металла и Раскроя ГОСТ. Инженерные расчеты проката по ГОСТ РФ.
-        </p>
-      </footer>
 
     </div>
   );

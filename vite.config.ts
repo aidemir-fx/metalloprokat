@@ -11,6 +11,11 @@ export default defineConfig(({ mode }) => {
         port: 3000,
         host: '0.0.0.0',
       },
+      preview: {
+        port: Number(process.env.PORT) || 3000,
+        host: '0.0.0.0',
+        allowedHosts: true,
+      },
       plugins: [
         react(),
         tailwindcss(),

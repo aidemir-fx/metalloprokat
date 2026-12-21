@@ -13,8 +13,7 @@ import {
   AlertCircle,
   ArrowRight,
   Edit2,
-  X,
-  Package
+  X
 } from 'lucide-react';
 
 export interface EstimateItem {
@@ -59,8 +58,10 @@ export const EstimateTab: React.FC<EstimateTabProps> = ({
   const [cuttingCost, setCuttingCost] = useState<string>('');
   const [discountPercent, setDiscountPercent] = useState<string>('');
   const [clientName, setClientName] = useState<string>('');
+  const [transportText, setTransportText] = useState<string>('');
   const [orderNumber, setOrderNumber] = useState<string>(() => `СМ-${Math.floor(1000 + Math.random() * 9000)}`);
-  
+  const [confirmClear, setConfirmClear] = useState(false);
+
   // Custom item modal
   const [showAddCustom, setShowAddCustom] = useState(false);
   const [customTitle, setCustomTitle] = useState('');
@@ -91,17 +92,6 @@ export const EstimateTab: React.FC<EstimateTabProps> = ({
     });
   };
 
-  // Recommended transport based on tonnage
-  const getRecommendedTransport = (ton: number) => {
-    if (ton <= 0) return 'Транспорт не требуется';
-    if (ton <= 1.5) return 'Газель стандарт (до 1.5 т, до 3-4 м)';
-    if (ton <= 3.5) return 'Газель Удлинённая / Манипулятор (до 3.5 т, до 6 м)';
-    if (ton <= 5.0) return 'Валдай / Бычок (до 5 т, до 6 м)';
-    if (ton <= 10.0) return 'КамАЗ / МАЗ (до 10 т, до 9-12 м)';
-    if (ton <= 22.0) return 'Шаланда / Длинномер (до 20-22 т, хлысты 12-13.6 м)';
-    return `Тяжеловоз / Несколько рейсов (${Math.ceil(ton / 20)} шаланд)`;
-  };
-
   // Quick adjust quantity
   const handleAdjustQty = (item: EstimateItem, delta: number) => {
     const newQty = Math.max(1, Math.round(item.quantity + delta));
@@ -111,10 +101,13 @@ export const EstimateTab: React.FC<EstimateTabProps> = ({
     const newWeight = item.weightKg * ratio;
     let newCost = item.totalCost;
 
-    if (item.priceType === 'meter' || item.priceType === 'piece') {
-      newCost = newQty * item.priceInput;
-    } else if (item.priceType === 'ton') {
+    if (item.priceType === 'ton') {
       newCost = (newWeight / 1000) * item.priceInput;
+    } else if (
+      (item.priceType === 'meter' && item.unit === 'м') ||
+      (item.priceType === 'piece' && item.unit === 'шт')
+    ) {
+      newCost = newQty * item.priceInput;
     } else {
       newCost = item.totalCost * ratio;
     }
@@ -125,6 +118,71 @@ export const EstimateTab: React.FC<EstimateTabProps> = ({
       totalCost: newCost,
       details: item.details.replace(/\b\d+(\.\d+)?\s*(м|шт)/, `${newQty} ${item.unit}`)
     });
+  };
+
+  // Format verbose GOST titles into concise customer-friendly lines for copy/export
+  const formatCopyItemTitle = (item: EstimateItem): string => {
+    const raw = item.title.trim();
+    const hasGost = /ГОСТ/i.test(item.standard || '');
+
+    // Арматура: "Арматура рифленая А500С / А3 14 мм" -> "Арматура рифленая 14мм (А500С / А3 / ГОСТ)"
+    const rebarMatch = raw.match(/^Арматура рифленая\s+А500С\s*\/\s*А3\s+(.+?)\s*мм$/i);
+    if (rebarMatch) {
+      return `Арматура рифленая ${rebarMatch[1]}мм (А500С / А3${hasGost ? ' / ГОСТ' : ''})`;
+    }
+
+    // Труба круглая ВГП: "Труба круглая ВГП / Электросварная Ду 15 (21.3х2.0 мм)" -> "Труба круглая Ду 15 21.3х2.0мм (ВГП / ГОСТ)"
+    const vgpMatch = raw.match(/^Труба круглая\s+ВГП\s*\/\s*Электросварная\s+(Ду\s*\d+)\s*\((.+?)\s*мм\)$/i);
+    if (vgpMatch) {
+      return `Труба круглая ${vgpMatch[1]} ${vgpMatch[2]}мм (ВГП${hasGost ? ' / ГОСТ' : ''})`;
+    }
+
+    // Труба круглая э/с и бесшовная: "Труба круглая ВГП / Электросварная Ф 57х3.0 мм" -> "Труба круглая Ф 57х3.0мм (ГОСТ)"
+    const roundMatch = raw.match(/^Труба круглая\s+ВГП\s*\/\s*Электросварная\s+(.+?)\s*мм$/i);
+    if (roundMatch) {
+      return `Труба круглая ${roundMatch[1]}мм${hasGost ? ' (ГОСТ)' : ''}`;
+    }
+
+    // Труба профильная: "Труба профильная (квадратная / прямоугольная) 40х20х1.5" -> "Труба профильная 40х20х1.5мм (ГОСТ)"
+    const squareMatch = raw.match(/^Труба профильная\s*\([^)]*\)\s+(.+?)(?:\s*мм)?$/i);
+    if (squareMatch) {
+      return `Труба профильная ${squareMatch[1]}мм${hasGost ? ' (ГОСТ)' : ''}`;
+    }
+
+    // Уголок равнополочный: "Уголок равнополочный 50х50х4 мм" -> "Уголок равнополочный 50х50х4мм (ГОСТ)"
+    const angleMatch = raw.match(/^Уголок равнополочный\s+(.+?)\s*мм$/i);
+    if (angleMatch) {
+      return `Уголок равнополочный ${angleMatch[1]}мм${hasGost ? ' (ГОСТ)' : ''}`;
+    }
+
+    // Швеллер горячекатаный: "Швеллер горячекатаный 10П / 10У" -> "Швеллер 10П / 10У (г/к / ГОСТ)"
+    const channelMatch = raw.match(/^Швеллер горячекатаный\s+(.+)$/i);
+    if (channelMatch) {
+      return `Швеллер ${channelMatch[1]} (г/к${hasGost ? ' / ГОСТ' : ''})`;
+    }
+
+    // Двутавр / Балка горячекатаная
+    const ibeamMatch = raw.match(/^Двутавр\s*\/\s*Балка горячекатаная\s+([^\s(]+)(?:\s*\(([^)]+)\))?$/i);
+    if (ibeamMatch) {
+      const size = ibeamMatch[1];
+      const note = ibeamMatch[2]?.trim();
+      if (note && /СТО АСЧМ/i.test(note)) {
+        return `Двутавр ${size} (г/к / СТО АСЧМ)`;
+      }
+      if (note) {
+        return `Двутавр ${size} (${note}${hasGost ? ' / ГОСТ' : ''})`;
+      }
+      return `Двутавр ${size} (г/к${hasGost ? ' / ГОСТ' : ''})`;
+    }
+
+    // Лист г/к стальной: "Лист г/к стальной 4 мм" -> "Лист стальной 4мм (г/к / ГОСТ)"
+    const sheetMatch = raw.match(/^Лист\s+г\/к\s+стальной\s+(.+?)\s*мм$/i);
+    if (sheetMatch) {
+      return `Лист стальной ${sheetMatch[1]}мм (г/к${hasGost ? ' / ГОСТ' : ''})`;
+    }
+
+    const shortStd = hasGost ? 'ГОСТ' : (item.standard || '').trim();
+    return `${raw}${shortStd ? ` (${shortStd})` : ''}`;
   };
 
   // Copy full specification to clipboard
@@ -149,7 +207,8 @@ export const EstimateTab: React.FC<EstimateTabProps> = ({
           ? `${num(it.priceInput, 2)} ₽/${it.priceType === 'ton' ? 'т' : (it.priceType === 'meter' ? 'м' : it.unit)}`
           : 'цена по согласованию';
         const costInfo = it.totalCost > 0 ? `${num(it.totalCost, 2)} ₽` : '—';
-        return `${idx + 1}. ${it.title}${it.standard ? ` (${it.standard})` : ''}\n   Кол-во: ${it.quantity} ${it.unit} | Вес: ${num(it.weightKg / 1000, 3)} т (${num(it.weightKg, 1)} кг)\n   Цена: ${priceInfo} | Сумма: ${costInfo}`;
+        const weightPart = it.weightKg > 0 ? ` | Вес: ${num(it.weightKg / 1000, 3)} т (${num(it.weightKg, 1)} кг)` : '';
+        return `${idx + 1}. ${formatCopyItemTitle(it)}\n   Кол-во: ${it.quantity} ${it.unit}${weightPart}\n   Цена: ${priceInfo} | Сумма: ${costInfo}`;
       }),
       `--------------------------------------------------`,
       `ПОЗИЦИЙ: ${items.length} шт`,
@@ -168,7 +227,9 @@ export const EstimateTab: React.FC<EstimateTabProps> = ({
     }
 
     lines.push(`ИТОГО К ОПЛАТЕ: ${num(grandTotalCost, 2)} ₽`);
-    lines.push(`Рекомендуемый транспорт: ${getRecommendedTransport(totalWeightTon)}`);
+    if (transportText.trim()) {
+      lines.push(`Транспорт: ${transportText.trim()}`);
+    }
     lines.push(`==================================================`);
 
     const textToCopy = lines.join('\n');
@@ -222,6 +283,7 @@ export const EstimateTab: React.FC<EstimateTabProps> = ({
       priceInput: pr,
       priceType: 'piece',
       totalCost: cost,
+      notes: customDetails.trim() || undefined,
       createdAt: Date.now()
     };
 
@@ -278,8 +340,8 @@ export const EstimateTab: React.FC<EstimateTabProps> = ({
                 </td>
                 <td className="border border-gray-400 p-1.5">{it.details}</td>
                 <td className="border border-gray-400 p-1.5 text-center">{it.quantity} {it.unit}</td>
-                <td className="border border-gray-400 p-1.5 text-right font-mono">{num(it.weightKg / 1000, 3)}</td>
-                <td className="border border-gray-400 p-1.5 text-right font-mono">{num(it.weightKg, 1)}</td>
+                <td className="border border-gray-400 p-1.5 text-right font-mono">{it.weightKg > 0 ? num(it.weightKg / 1000, 3) : '—'}</td>
+                <td className="border border-gray-400 p-1.5 text-right font-mono">{it.weightKg > 0 ? num(it.weightKg, 1) : '—'}</td>
                 <td className="border border-gray-400 p-1.5 text-right font-mono">
                   {it.priceInput > 0 ? `${num(it.priceInput, 2)}` : '—'}
                 </td>
@@ -295,7 +357,9 @@ export const EstimateTab: React.FC<EstimateTabProps> = ({
           <div className="space-y-1">
             <p><strong>Общий вес партии:</strong> {num(totalWeightTon, 3)} т ({num(totalWeightKg, 1)} кг)</p>
             <p><strong>Позиций в спецификации:</strong> {items.length} шт</p>
-            <p><strong>Рекомендуемый транспорт:</strong> {getRecommendedTransport(totalWeightTon)}</p>
+            {transportText.trim() && (
+              <p><strong>Транспорт:</strong> {transportText.trim()}</p>
+            )}
           </div>
           <div className="text-right space-y-1 font-mono">
             <p>Металлопрокат: {num(rawItemsTotalCost, 2)} ₽</p>
@@ -315,142 +379,240 @@ export const EstimateTab: React.FC<EstimateTabProps> = ({
       </div>
 
       {/* Screen View */}
-      <div className="print:hidden space-y-4">
-        {/* Header Title & Actions Toolbar */}
-        <div className="bg-white dark:bg-[#111722] p-4 rounded-xs border border-slate-300 dark:border-slate-800 shadow-none flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="w-2.5 h-2.5 bg-amber-500 rounded-xs"></span>
-              <h2 className="text-sm sm:text-base font-extrabold uppercase tracking-wide text-slate-900 dark:text-white font-mono">
-                Смета и спецификация заказа
-              </h2>
-              <span className="px-2 py-0.5 rounded-xs text-[10px] font-mono font-bold bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950">
-                {items.length} поз.
-              </span>
-            </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Сводная корзина проката, расчет общего тоннажа партии, услуг резки и доставки
-            </p>
-          </div>
-
-          <div className="flex items-center flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => setShowAddCustom(true)}
-              className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-900 dark:text-white rounded-xs text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 transition-colors border border-slate-300 dark:border-slate-700 cursor-pointer"
-            >
-              <Plus className="h-3.5 w-3.5 text-amber-500" />
-              <span>Добавить вручную</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleCopyEstimate}
-              disabled={items.length === 0}
-              className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-slate-950 rounded-xs text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 transition-colors border border-slate-800 dark:border-amber-400 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              <Copy className="h-3.5 w-3.5" />
-              <span>Копировать</span>
-            </button>
-            <button
-              type="button"
-              onClick={handlePrint}
-              disabled={items.length === 0}
-              className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-900 dark:text-white rounded-xs text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 transition-colors border border-slate-300 dark:border-slate-700 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-              title="Распечатать или сохранить в PDF"
-            >
-              <Printer className="h-3.5 w-3.5 text-slate-600 dark:text-slate-300" />
-              <span>Печать / PDF</span>
-            </button>
-            {items.length > 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (window.confirm('Очистить все позиции из сметы?')) {
-                    onClearAll();
-                    showToast('Смета очищена', 'success');
-                  }
-                }}
-                className="p-1.5 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-xs transition-colors cursor-pointer border border-transparent hover:border-rose-300 dark:hover:border-rose-900"
-                title="Очистить смету"
-              >
-                <Trash2 className="h-4 w-4" />
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* 4 Summary Cards Grid */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+      <div className="print:hidden space-y-3.5">
+        {/* Compact Summary Cards Grid */}
+        <div className="grid grid-cols-2 gap-2">
           {/* Card 1: Total Weight */}
-          <div className="bg-slate-950 dark:bg-[#151D2A] border border-slate-800 text-white p-3 sm:p-4 rounded-xs shadow-none flex flex-col justify-between">
-            <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
-              <Scale className="h-3.5 w-3.5" />
-              Общий вес заказа
+          <div className="bg-slate-950 dark:bg-[#151D2A] border border-slate-800 text-white px-3 py-2 sm:px-3.5 sm:py-2.5 rounded-xs shadow-none flex flex-col justify-between">
+            <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-amber-400 flex items-center gap-1">
+              <Scale className="h-3 w-3 shrink-0" />
+              <span className="truncate">Общий вес заказа</span>
             </span>
-            <div className="mt-2">
-              <strong className="text-xl sm:text-2xl font-mono font-black text-white leading-none">
-                {num(totalWeightTon, 3)}
-              </strong>
-              <span className="ml-1 text-xs font-mono font-bold text-amber-400">т</span>
-              <p className="text-[11px] font-mono text-slate-400 mt-1">
-                {num(totalWeightKg, 1)} кг
-              </p>
+            <div className="mt-1 flex items-baseline gap-1.5 flex-wrap">
+              <div className="flex items-baseline gap-1">
+                <strong className="text-base sm:text-lg font-mono font-black text-white leading-none">
+                  {num(totalWeightTon, 3)}
+                </strong>
+                <span className="text-[11px] font-mono font-bold text-amber-400">т</span>
+              </div>
+              <span className="text-[10px] font-mono text-slate-400">
+                ({num(totalWeightKg, 1)} кг)
+              </span>
             </div>
           </div>
 
           {/* Card 2: Total Cost */}
-          <div className="bg-slate-950 dark:bg-[#151D2A] border border-slate-800 text-white p-3 sm:p-4 rounded-xs shadow-none flex flex-col justify-between">
-            <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
+          <div className="bg-slate-950 dark:bg-[#151D2A] border border-slate-800 text-white px-3 py-2 sm:px-3.5 sm:py-2.5 rounded-xs shadow-none flex flex-col justify-between">
+            <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-emerald-400 truncate">
               Итого к оплате
             </span>
-            <div className="mt-2">
-              <strong className="text-xl sm:text-2xl font-mono font-black text-emerald-400 leading-none">
-                {num(grandTotalCost, 2)}
-              </strong>
-              <span className="ml-1 text-xs font-mono font-bold text-slate-400">₽</span>
-              <p className="text-[11px] font-mono text-slate-400 mt-1">
-                Металл: {num(rawItemsTotalCost, 2)} ₽
-              </p>
-            </div>
-          </div>
-
-          {/* Card 3: Positions Count */}
-          <div className="bg-white dark:bg-[#111722] border border-slate-300 dark:border-slate-800 p-3 sm:p-4 rounded-xs shadow-none flex flex-col justify-between">
-            <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-              <Package className="h-3.5 w-3.5" />
-              Позиций в партии
-            </span>
-            <div className="mt-2">
-              <strong className="text-xl sm:text-2xl font-mono font-black text-slate-900 dark:text-white leading-none">
-                {items.length}
-              </strong>
-              <span className="ml-1 text-xs font-mono font-bold text-slate-500">поз.</span>
-              <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-1">
-                {items.reduce((s, i) => s + (i.unit === 'шт' ? i.quantity : 0), 0)} шт изделий
-              </p>
-            </div>
-          </div>
-
-          {/* Card 4: Recommended Transport */}
-          <div className="bg-white dark:bg-[#111722] border border-slate-300 dark:border-slate-800 p-3 sm:p-4 rounded-xs shadow-none flex flex-col justify-between">
-            <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-              <Truck className="h-3.5 w-3.5 text-amber-500" />
-              Логистика / Транспорт
-            </span>
-            <div className="mt-1">
-              <p className="text-xs font-bold text-slate-900 dark:text-slate-100 leading-snug">
-                {getRecommendedTransport(totalWeightTon)}
-              </p>
-              <p className="text-[10px] text-slate-500 dark:text-slate-400 font-mono mt-0.5">
-                по нормам грузоподъемности
-              </p>
+            <div className="mt-1 flex items-baseline gap-1.5 flex-wrap">
+              <div className="flex items-baseline gap-1">
+                <strong className="text-base sm:text-lg font-mono font-black text-emerald-400 leading-none">
+                  {num(grandTotalCost, 2)}
+                </strong>
+                <span className="text-[11px] font-mono font-bold text-slate-400">₽</span>
+              </div>
+              {(numDelivery > 0 || numCutting > 0 || numDiscountPct > 0) && (
+                <span className="text-[10px] font-mono text-slate-400">
+                  металл: {num(rawItemsTotalCost, 0)} ₽
+                </span>
+              )}
             </div>
           </div>
         </div>
 
-        {/* Client & Additional Logistics Bar */}
-        <div className="bg-slate-50 dark:bg-[#111722] p-3 sm:p-4 rounded-xs border border-slate-300 dark:border-slate-800 space-y-3">
-          <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+        {/* Items List / Positions Section */}
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between px-0.5">
+            <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400 font-mono">
+              Позиции заказа
+            </h3>
+            {items.length > 0 && (
+              <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                {items.length} поз. • {num(totalWeightTon, 3)} т
+              </span>
+            )}
+          </div>
+
+          {items.length === 0 ? (
+            <div className="bg-white dark:bg-[#111722] p-8 sm:p-10 rounded-xs border border-dashed border-slate-300 dark:border-slate-800 text-center space-y-3">
+              <div className="w-12 h-12 bg-slate-100 dark:bg-slate-900 text-slate-400 rounded-xs mx-auto flex items-center justify-center">
+                <FileText className="h-6 w-6" />
+              </div>
+              <div className="max-w-md mx-auto">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-wider font-mono">
+                  Смета пока пуста
+                </h3>
+              </div>
+              <div className="pt-2 flex flex-wrap justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onSwitchTab('calc')}
+                  className="px-4 py-2 bg-slate-900 hover:bg-slate-800 dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-slate-950 rounded-xs text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <span>Перейти в калькулятор веса</span>
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowAddCustom(true)}
+                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-900 dark:text-white rounded-xs text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 cursor-pointer transition-colors border border-slate-300 dark:border-slate-700"
+                >
+                  <Plus className="h-3.5 w-3.5 text-amber-500" />
+                  <span>Добавить вручную</span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {items.map((item, idx) => (
+                <div 
+                  key={item.id}
+                  className="relative bg-white dark:bg-[#111722] p-3 sm:p-4 rounded-xs border border-slate-300 dark:border-slate-800 hover:border-slate-400 dark:hover:border-slate-700 transition-colors flex flex-col md:flex-row md:items-center justify-between gap-2.5 md:gap-3 overflow-hidden"
+                >
+                  {/* Delete button in top-right corner */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onDeleteItem(item.id);
+                      showToast('Позиция удалена из сметы', 'success');
+                    }}
+                    className="absolute top-2 right-2 p-1.5 text-red-500 dark:text-red-400 hover:text-red-600 dark:hover:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/50 rounded-xs transition-colors cursor-pointer"
+                    title="Удалить позицию"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+
+                  {/* Left info */}
+                  <div className="flex-1 min-w-0 space-y-0.5 pr-8 md:pr-0">
+                    <div className="flex items-baseline gap-2">
+                      <span className="text-[11px] font-mono font-bold text-slate-400 shrink-0">#{idx + 1}</span>
+                      <h4 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white font-mono leading-snug">
+                        {item.title}
+                      </h4>
+                    </div>
+                    {item.notes && (
+                      <p className="text-[10px] text-amber-600 dark:text-amber-400 font-mono">
+                        Примечание: {item.notes}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Right metrics and quantity controls — fixed single-row grid for uniform card height */}
+                  <div className="flex flex-nowrap items-center justify-between md:justify-end gap-1.5 sm:gap-4 pt-2 md:pt-0 md:pr-8 border-t md:border-t-0 border-slate-100 dark:border-slate-800 shrink-0">
+                    {/* Quantity quick controls */}
+                    <div className="flex items-center justify-between gap-0.5 bg-slate-100 dark:bg-slate-900 p-0.5 sm:p-1 rounded-xs border border-slate-200 dark:border-slate-800 shrink-0 w-[7.25rem] sm:w-[8rem]">
+                      <button
+                        type="button"
+                        onClick={() => handleAdjustQty(item, -1)}
+                        className="w-5 h-5 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800 rounded-xs text-xs font-bold cursor-pointer shrink-0"
+                        title="Уменьшить"
+                      >
+                        -
+                      </button>
+                      <span className="px-0.5 sm:px-1 text-[11px] sm:text-xs font-mono font-bold text-slate-900 dark:text-white text-center tabular-nums whitespace-nowrap">
+                        {item.quantity} {item.unit}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleAdjustQty(item, 1)}
+                        className="w-5 h-5 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800 rounded-xs text-xs font-bold cursor-pointer shrink-0"
+                        title="Увеличить"
+                      >
+                        +
+                      </button>
+                    </div>
+
+                    {/* Weight column */}
+                    <div className="text-right shrink-0 w-[4.5rem] sm:w-[5.5rem] tabular-nums whitespace-nowrap leading-tight">
+                      <span className="text-[9px] sm:text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider block">
+                        Вес
+                      </span>
+                      {item.weightKg > 0 ? (
+                        <>
+                          <strong className="text-xs sm:text-sm font-mono font-bold text-slate-900 dark:text-slate-100 block mt-0.5">
+                            {num(item.weightKg / 1000, 3)} т
+                          </strong>
+                          <span className="text-[9px] sm:text-[10px] text-slate-500 dark:text-slate-400 font-mono block">
+                            {num(item.weightKg, 1)} кг
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <strong className="text-xs sm:text-sm font-mono font-bold text-slate-400 dark:text-slate-500 block mt-0.5">
+                            —
+                          </strong>
+                          <span className="text-[9px] sm:text-[10px] font-mono block invisible">
+                            0 кг
+                          </span>
+                        </>
+                      )}
+                    </div>
+
+                    {/* Price and Cost column */}
+                    <div className="text-right flex-1 min-w-0 sm:flex-none sm:w-[8.5rem] tabular-nums whitespace-nowrap leading-tight">
+                      <span className="text-[9px] sm:text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider block">
+                        {item.priceInput > 0 ? (
+                          <>
+                            {num(item.priceInput, 1)} ₽/{item.priceType === 'ton' ? 'т' : (item.priceType === 'meter' ? 'м' : item.unit)}
+                          </>
+                        ) : 'Без цены'}
+                      </span>
+                      <strong className="text-[12px] sm:text-base font-mono font-bold text-emerald-700 dark:text-amber-400 block mt-0.5">
+                        {item.totalCost > 0 ? `${num(item.totalCost, 2)} ₽` : '—'}
+                      </strong>
+                      <span className="text-[9px] sm:text-[10px] font-mono block invisible">
+                        &nbsp;
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              ))}
+
+              {/* Actions directly beneath positions list */}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAddCustom(true)}
+                  className="flex-1 py-2 px-3 bg-white dark:bg-[#111722] hover:bg-slate-50 dark:hover:bg-slate-900 text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white rounded-xs text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-1.5 transition-colors border border-dashed border-slate-300 dark:border-slate-700 hover:border-amber-500 dark:hover:border-amber-500 cursor-pointer"
+                >
+                  <Plus className="h-4 w-4 text-amber-500 shrink-0" />
+                  <span className="truncate">Добавить вручную</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!confirmClear) {
+                      setConfirmClear(true);
+                      setTimeout(() => setConfirmClear(false), 3000);
+                      return;
+                    }
+                    setConfirmClear(false);
+                    onClearAll();
+                    showToast('Смета очищена', 'success');
+                  }}
+                  className={`py-2 px-3 rounded-xs text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-1.5 transition-colors cursor-pointer shrink-0 border ${
+                    confirmClear
+                      ? 'bg-rose-600 text-white border-rose-700 hover:bg-rose-700'
+                      : 'bg-white dark:bg-[#111722] text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 border-slate-300 dark:border-slate-800 hover:border-rose-300 dark:hover:border-rose-900'
+                  }`}
+                  title="Очистить всю смету"
+                >
+                  <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                  <span>{confirmClear ? 'Подтвердить?' : 'Очистить'}</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Client & Additional Services Bar */}
+        <div className="bg-slate-50 dark:bg-[#111722] p-3.5 sm:p-4 rounded-xs border border-slate-300 dark:border-slate-800 space-y-2.5">
+          <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400 font-mono">
+            Услуги и данные заказа
+          </h3>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
             <div>
               <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1">
                 Клиент / Контрагент
@@ -460,6 +622,19 @@ export const EstimateTab: React.FC<EstimateTabProps> = ({
                 placeholder="ООО «СтройГрупп» или ФИО"
                 value={clientName}
                 onChange={(e) => setClientName(e.target.value)}
+                className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xs px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:outline-hidden focus:border-amber-500"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1 flex items-center gap-1">
+                <Truck className="h-3 w-3 text-slate-500" />
+                Транспорт (при необходимости)
+              </label>
+              <input
+                type="text"
+                placeholder="Газель / Манипулятор / Самовывоз"
+                value={transportText}
+                onChange={(e) => setTransportText(e.target.value)}
                 className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xs px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:outline-hidden focus:border-amber-500"
               />
             </div>
@@ -507,135 +682,42 @@ export const EstimateTab: React.FC<EstimateTabProps> = ({
           </div>
         </div>
 
-        {/* Items List / Table */}
-        {items.length === 0 ? (
-          <div className="bg-white dark:bg-[#111722] p-8 sm:p-12 rounded-xs border border-dashed border-slate-300 dark:border-slate-800 text-center space-y-3">
-            <div className="w-12 h-12 bg-slate-100 dark:bg-slate-900 text-slate-400 rounded-xs mx-auto flex items-center justify-center">
-              <FileText className="h-6 w-6" />
+        {/* Bottom Export Actions Bar */}
+        {items.length > 0 && (
+          <div className="bg-white dark:bg-[#111722] p-3.5 sm:p-4 rounded-xs border border-slate-300 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-baseline justify-between sm:block">
+              <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider font-mono block">
+                Итого к оплате
+              </span>
+              <div className="flex items-baseline gap-2">
+                <strong className="text-lg sm:text-xl font-mono font-black text-slate-900 dark:text-amber-400">
+                  {num(grandTotalCost, 2)} ₽
+                </strong>
+                <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
+                  • {num(totalWeightTon, 3)} т
+                </span>
+              </div>
             </div>
-            <div className="max-w-md mx-auto">
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-wider font-mono">
-                Смета пока пуста
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                Рассчитайте параметры в калькуляторе веса, раскрое или листовом прокате и нажмите кнопку 
-                <span className="font-bold text-slate-900 dark:text-amber-400 mx-1">«+ В смету»</span>, 
-                либо добавьте произвольную позицию вручную.
-              </p>
-            </div>
-            <div className="pt-2 flex justify-center gap-2">
+
+            <div className="grid grid-cols-2 sm:flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => onSwitchTab('calc')}
-                className="px-4 py-2 bg-slate-900 hover:bg-slate-800 dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-slate-950 rounded-xs text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 cursor-pointer transition-colors"
+                onClick={handleCopyEstimate}
+                className="px-4 py-2.5 sm:py-2 bg-slate-900 hover:bg-slate-800 dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-slate-950 rounded-xs text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-1.5 transition-colors border border-slate-800 dark:border-amber-400 cursor-pointer active:translate-y-px"
               >
-                <span>Перейти в калькулятор веса</span>
-                <ArrowRight className="h-3.5 w-3.5" />
+                <Copy className="h-3.5 w-3.5 shrink-0" />
+                <span>Копировать смету</span>
+              </button>
+              <button
+                type="button"
+                onClick={handlePrint}
+                className="px-4 py-2.5 sm:py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-900 dark:text-white rounded-xs text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-1.5 transition-colors border border-slate-300 dark:border-slate-700 cursor-pointer active:translate-y-px"
+                title="Распечатать или сохранить в PDF"
+              >
+                <Printer className="h-3.5 w-3.5 text-slate-600 dark:text-slate-300 shrink-0" />
+                <span>Печать / PDF</span>
               </button>
             </div>
-          </div>
-        ) : (
-          <div className="space-y-2">
-            {items.map((item, idx) => (
-              <div 
-                key={item.id}
-                className="bg-white dark:bg-[#111722] p-3.5 sm:p-4 rounded-xs border border-slate-300 dark:border-slate-800 hover:border-slate-400 dark:hover:border-slate-700 transition-colors flex flex-col md:flex-row md:items-center justify-between gap-3"
-              >
-                {/* Left info */}
-                <div className="flex-1 space-y-1">
-                  <div className="flex items-baseline gap-2 flex-wrap">
-                    <span className="text-[11px] font-mono font-bold text-slate-400">#{idx + 1}</span>
-                    <h4 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white font-mono">
-                      {item.title}
-                    </h4>
-                    {item.standard && (
-                      <span className="px-1.5 py-0.5 rounded-xs text-[9px] font-mono font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
-                        {item.standard}
-                      </span>
-                    )}
-                    {item.manufacturer && (
-                      <span className="text-[10px] text-slate-500 dark:text-slate-400 font-mono">
-                        ({item.manufacturer})
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-[11px] text-slate-600 dark:text-slate-400 font-mono">
-                    {item.details}
-                  </p>
-                  {item.notes && (
-                    <p className="text-[10px] text-amber-600 dark:text-amber-400 font-mono">
-                      Примечание: {item.notes}
-                    </p>
-                  )}
-                </div>
-
-                {/* Right metrics and quantity controls */}
-                <div className="flex items-center justify-between md:justify-end gap-3 sm:gap-4 pt-2 md:pt-0 border-t md:border-t-0 border-slate-100 dark:border-slate-800">
-                  {/* Quantity quick controls */}
-                  <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-900 p-1 rounded-xs border border-slate-200 dark:border-slate-800">
-                    <button
-                      type="button"
-                      onClick={() => handleAdjustQty(item, -1)}
-                      className="w-5 h-5 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800 rounded-xs text-xs font-bold cursor-pointer"
-                      title="Уменьшить"
-                    >
-                      -
-                    </button>
-                    <span className="px-2 text-xs font-mono font-bold text-slate-900 dark:text-white min-w-[3rem] text-center">
-                      {item.quantity} {item.unit}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => handleAdjustQty(item, 1)}
-                      className="w-5 h-5 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800 rounded-xs text-xs font-bold cursor-pointer"
-                      title="Увеличить"
-                    >
-                      +
-                    </button>
-                  </div>
-
-                  {/* Weight column */}
-                  <div className="text-right min-w-[4.5rem]">
-                    <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider block">
-                      Вес
-                    </span>
-                    <strong className="text-xs sm:text-sm font-mono font-bold text-slate-900 dark:text-slate-100 block">
-                      {num(item.weightKg / 1000, 3)} т
-                    </strong>
-                    <span className="text-[10px] text-slate-500 dark:text-slate-400 font-mono block">
-                      {num(item.weightKg, 1)} кг
-                    </span>
-                  </div>
-
-                  {/* Price and Cost column */}
-                  <div className="text-right min-w-[6.5rem]">
-                    <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider block">
-                      {item.priceInput > 0 ? (
-                        <>
-                          {num(item.priceInput, 1)} ₽/{item.priceType === 'ton' ? 'т' : (item.priceType === 'meter' ? 'м' : item.unit)}
-                        </>
-                      ) : 'Без цены'}
-                    </span>
-                    <strong className="text-sm sm:text-base font-mono font-bold text-emerald-700 dark:text-amber-400 block">
-                      {item.totalCost > 0 ? `${num(item.totalCost, 2)} ₽` : '—'}
-                    </strong>
-                  </div>
-
-                  {/* Delete button */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onDeleteItem(item.id);
-                      showToast('Позиция удалена из сметы', 'success');
-                    }}
-                    className="p-1.5 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-xs transition-colors cursor-pointer"
-                    title="Удалить позицию"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
-                </div>
-              </div>
-            ))}
           </div>
         )}
       </div>

@@ -22,7 +22,7 @@ export interface Manufacturer {
 }
 
 export const MANUFACTURERS: Manufacturer[] = [
-  { id: 'theory', name: 'ГОСТ (Табличный вес)', factor: 1.0, desc: 'Идеальные табличные параметры ГОСТ.' },
+  { id: 'theory', name: 'ГОСТ (Табличный вес)', factor: 1.0, desc: '' },
   { id: 'severstal', name: 'Северсталь', factor: 1.001, desc: 'Среднее фабричное отклонение +0.1%.' },
   { id: 'evraz', name: 'Евраз (НТМК/ЗСМК)', factor: 0.998, desc: 'Облегчен на -0.2% за счет калибра.' },
   { id: 'nlmk', name: 'НЛМК', factor: 1.002, desc: 'Среднее фабричное отклонение +0.2%.' },
